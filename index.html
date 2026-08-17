@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Ink Ripples</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0b0d12;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    touch-action: none;
+  }
+
+  .stage {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  #stain {
+    z-index: 1;
+  }
+
+  #ripple {
+    z-index: 2;
+  }
+
+  .hint {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 3;
+    color: rgba(255,255,255,0.55);
+    font-size: 15px;
+    letter-spacing: 0.04em;
+    text-align: center;
+    pointer-events: none;
+    transition: opacity 0.8s ease;
+    user-select: none;
+  }
+
+  .hint.hidden {
+    opacity: 0;
+  }
+
+  .controls {
+    position: absolute;
+    bottom: 18px;
+    right: 18px;
+    z-index: 4;
+    display: flex;
+    gap: 8px;
+  }
+
+  .controls button {
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.18);
+    color: rgba(255,255,255,0.8);
+    backdrop-filter: blur(6px);
+    padding: 9px 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    cursor: pointer;
+    transition: background 0.2s ease, color 0.2s ease, transform 0.1s ease;
+  }
+
+  .controls button:hover {
+    background: rgba(255,255,255,0.16);
+    color: #fff;
+  }
+
+  .controls button:active {
+    transform: scale(0.95);
+  }
+</style>
+</head>
+<body>
+
+<div class="stage">
+  <canvas id="stain"></canvas>
+  <canvas id="ripple"></canvas>
+  <div class="hint" id="hint">click or drag to drop color into the water</div>
+  <div class="controls">
+    <button id="save">save image</button>
+    <button id="clear">clear</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  const stainCanvas = document.getElementById('stain');
+  const rippleCanvas = document.getElementById('ripple');
+  const stainCtx = stainCanvas.getContext('2d');
+  const rippleCtx = rippleCanvas.getContext('2d');
+  const hint = document.getElementById('hint');
+  const saveBtn = document.getElementById('save');
+  const clearBtn = document.getElementById('clear');
+
+  let dpr = Math.max(1, window.devicePixelRatio || 1);
+  let W = 0, H = 0;
+
+  function resize() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+
+    let prevStain = null;
+    if (stainCanvas.width > 0 && stainCanvas.height > 0) {
+      prevStain = document.createElement('canvas');
+      prevStain.width = stainCanvas.width;
+      prevStain.height = stainCanvas.height;
+      prevStain.getContext('2d').drawImage(stainCanvas, 0, 0);
+    }
+
+    for (const [canvas, ctx] of [[stainCanvas, stainCtx], [rippleCanvas, rippleCtx]]) {
+      canvas.width = W * dpr;
+      canvas.height = H * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    if (prevStain) {
+      stainCtx.drawImage(prevStain, 0, 0, prevStain.width, prevStain.height, 0, 0, W, H);
+    }
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---- palette: slowly drifting rainbow ----
+  let baseHue = Math.random() * 360;
+
+  function nextHue(x, y) {
+    const spatial = ((x / W) * 140 + (y / H) * 60);
+    baseHue = (baseHue + 0.6) % 360;
+    return (baseHue + spatial) % 360;
+  }
+
+  function easeOutCubic(t) {
+    return 1 - Math.pow(1 - t, 3);
+  }
+  function easeOutQuad(t) {
+    return 1 - (1 - t) * (1 - t);
+  }
+
+  // ---- ripple particles ----
+  const ripples = [];
+
+  function spawnRipple(x, y, strength) {
+    strength = strength || 1;
+    const hue = nextHue(x, y);
+    ripples.push({
+      x, y,
+      hue,
+      sat: 75 + Math.random() * 20,
+      birth: performance.now(),
+      duration: 900 + Math.random() * 900,
+      maxRadius: (36 + Math.random() * 70) * strength,
+      baked: false,
+      driftX: (Math.random() - 0.5) * 14,
+      driftY: (Math.random() - 0.5) * 14
+    });
+  }
+
+  function bakeStain(r) {
+    const x = r.x + r.driftX;
+    const y = r.y + r.driftY;
+    const radius = r.maxRadius * 0.85;
+    const grad = stainCtx.createRadialGradient(x, y, 0, x, y, radius);
+    grad.addColorStop(0, `hsla(${r.hue}, ${r.sat}%, 62%, 0.20)`);
+    grad.addColorStop(0.6, `hsla(${r.hue}, ${r.sat}%, 55%, 0.10)`);
+    grad.addColorStop(1, `hsla(${r.hue}, ${r.sat}%, 50%, 0)`);
+    stainCtx.globalCompositeOperation = 'lighter';
+    stainCtx.fillStyle = grad;
+    stainCtx.beginPath();
+    stainCtx.arc(x, y, radius, 0, Math.PI * 2);
+    stainCtx.fill();
+    stainCtx.globalCompositeOperation = 'source-over';
+  }
+
+  function tick(now) {
+    rippleCtx.clearRect(0, 0, W, H);
+    rippleCtx.globalCompositeOperation = 'lighter';
+
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const r = ripples[i];
+      const t = Math.max(0, (now - r.birth) / r.duration);
+
+      if (t >= 1) {
+        if (!r.baked) {
+          bakeStain(r);
+        }
+        ripples.splice(i, 1);
+        continue;
+      }
+
+      const grow = easeOutCubic(t);
+      const fade = 1 - easeOutQuad(t);
+      const radius = r.maxRadius * grow;
+      const x = r.x + r.driftX * t;
+      const y = r.y + r.driftY * t;
+
+      // soft glowing core
+      const grad = rippleCtx.createRadialGradient(x, y, 0, x, y, radius);
+      grad.addColorStop(0, `hsla(${r.hue}, ${r.sat}%, 70%, ${0.28 * fade})`);
+      grad.addColorStop(0.55, `hsla(${r.hue}, ${r.sat}%, 60%, ${0.14 * fade})`);
+      grad.addColorStop(1, `hsla(${r.hue}, ${r.sat}%, 55%, 0)`);
+      rippleCtx.fillStyle = grad;
+      rippleCtx.beginPath();
+      rippleCtx.arc(x, y, radius, 0, Math.PI * 2);
+      rippleCtx.fill();
+
+      // expanding ring
+      rippleCtx.beginPath();
+      rippleCtx.arc(x, y, radius, 0, Math.PI * 2);
+      rippleCtx.lineWidth = 1.5 + 2 * (1 - t);
+      rippleCtx.strokeStyle = `hsla(${r.hue}, ${Math.min(r.sat + 10, 100)}%, 75%, ${0.35 * fade})`;
+      rippleCtx.stroke();
+    }
+
+    rippleCtx.globalCompositeOperation = 'source-over';
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+
+  // ---- input handling ----
+  let dragging = false;
+  let lastSpawn = 0;
+  let hintHidden = false;
+
+  function hideHint() {
+    if (!hintHidden) {
+      hintHidden = true;
+      hint.classList.add('hidden');
+    }
+  }
+
+  function pointFromEvent(e) {
+    const rect = rippleCanvas.getBoundingClientRect();
+    if (e.touches && e.touches.length) {
+      return {
+        x: e.touches[0].clientX - rect.left,
+        y: e.touches[0].clientY - rect.top
+      };
+    }
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  function onDown(e) {
+    dragging = true;
+    hideHint();
+    const p = pointFromEvent(e);
+    spawnRipple(p.x, p.y, 1.3);
+    lastSpawn = performance.now();
+  }
+
+  function onMove(e) {
+    if (!dragging) return;
+    const now = performance.now();
+    if (now - lastSpawn < 55) return;
+    lastSpawn = now;
+    const p = pointFromEvent(e);
+    spawnRipple(p.x, p.y, 0.8);
+  }
+
+  function onUp() {
+    dragging = false;
+  }
+
+  rippleCanvas.addEventListener('mousedown', onDown);
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+
+  rippleCanvas.addEventListener('touchstart', (e) => { e.preventDefault(); onDown(e); }, { passive: false });
+  rippleCanvas.addEventListener('touchmove', (e) => { e.preventDefault(); onMove(e); }, { passive: false });
+  rippleCanvas.addEventListener('touchend', (e) => { e.preventDefault(); onUp(); }, { passive: false });
+
+  // ---- controls ----
+  clearBtn.addEventListener('click', () => {
+    stainCtx.clearRect(0, 0, W, H);
+  });
+
+  saveBtn.addEventListener('click', () => {
+    const out = document.createElement('canvas');
+    out.width = stainCanvas.width;
+    out.height = stainCanvas.height;
+    const octx = out.getContext('2d');
+    octx.fillStyle = '#0b0d12';
+    octx.fillRect(0, 0, out.width, out.height);
+    octx.drawImage(stainCanvas, 0, 0);
+    const link = document.createElement('a');
+    link.download = 'ink-ripples.png';
+    link.href = out.toDataURL('image/png');
+    link.click();
+  });
+
+  // a few gentle ripples on load so it doesn't feel dead
+  setTimeout(() => {
+    spawnRipple(W * 0.3, H * 0.4, 1);
+    spawnRipple(W * 0.65, H * 0.6, 1.1);
+  }, 400);
+})();
+</script>
+
+</body>
+</html>
